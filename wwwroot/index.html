@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OCR Free Read — Cam Ölçü Okuyucu</title>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    [v-cloak] { display: none; }
+    .drop-active { border-color: #2563eb; background-color: #eff6ff; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-800 min-h-screen">
+  <div id="app" v-cloak class="max-w-7xl mx-auto p-4 md:p-6">
+    <!-- Header -->
+    <header class="flex flex-wrap items-center justify-between gap-4 mb-6 bg-white p-4 rounded-xl shadow-sm border border-slate-200">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-lg bg-blue-600 text-white flex items-center justify-center font-bold text-lg">
+          OCR
+        </div>
+        <div>
+          <h1 class="text-xl font-bold text-slate-900">OCR Free Read</h1>
+          <p class="text-xs text-slate-500">.NET + PaddleOCR + OpenCV (Ücretsiz, Lokal, İnternetsiz Okuma)</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <select
+          v-model="ocrMode"
+          class="text-xs px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+        >
+          <option value="auto">Akıllı Mod (Önce Lokal • Gerekirse AI)</option>
+          <option value="local">Sadece Lokal OCR (İnternetsiz • Matbu)</option>
+          <option value="gemini">Sadece El Yazısı Modu (Gemini API)</option>
+        </select>
+
+        <div v-if="ocrMode === 'gemini' || ocrMode === 'auto'" class="flex items-center gap-1">
+          <input
+            v-model="geminiApiKey"
+            @change="saveApiKey"
+            type="password"
+            :placeholder="hasDefaultGeminiKey ? 'Varsayılan API Key Aktif (değiştirmek için yazın)' : 'Ücretsiz Gemini API Key (AI Studio)'"
+            class="text-xs px-3 py-1.5 rounded-lg border border-slate-300 w-64 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+          <button
+            v-if="geminiApiKey && hasDefaultGeminiKey"
+            @click="clearApiKey"
+            title="Varsayılan anahtara dön"
+            class="text-xs px-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600"
+          >
+            ✕
+          </button>
+        </div>
+
+        <span v-if="ocrMode === 'gemini'" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+          El Yazısı Hazır
+        </span>
+        <span v-else-if="engineReady" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+          <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+          OCR Motoru Hazır
+        </span>
+        <span v-else class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200">
+          <span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
+          Model İlk Açılışta Hazırlanıyor...
+        </span>
+      </div>
+    </header>
+
+    <!-- Upload Area -->
+    <div
+      class="bg-white rounded-xl shadow-sm border-2 border-dashed border-slate-300 p-6 mb-6 text-center transition-colors cursor-pointer hover:border-blue-400"
+      :class="{ 'drop-active': isDragging }"
+      @dragover.prevent="isDragging = true"
+      @dragleave.prevent="isDragging = false"
+      @drop.prevent="onDrop"
+      @click="$refs.fileInput.click()"
+    >
+      <input
+        ref="fileInput"
+        type="file"
+        accept="image/*,application/pdf,.pdf"
+        class="hidden"
+        @change="onFileSelect"
+      />
+      <div class="flex flex-col items-center gap-2">
+        <svg class="w-10 h-10 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+        </svg>
+        <div class="text-sm font-medium text-slate-700">
+          Cam ölçü kağıdı (Fotoğraf veya PDF) sürükleyin ya da <span class="text-blue-600 underline">dosya seçin</span>
+        </div>
+        <div class="text-xs text-slate-400">
+          JPG, PNG, WEBP, PDF desteklenir • <code>"</code> (denden) işaretleri otomatik üst satırdan tamamlanır
+        </div>
+      </div>
+    </div>
+
+    <!-- Loading / Error -->
+    <div v-if="loading" class="bg-blue-50 border border-blue-200 text-blue-800 rounded-xl p-4 mb-6 flex items-center gap-3">
+      <svg class="animate-spin h-5 w-5 text-blue-600" viewBox="0 0 24 24" fill="none">
+        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+      </svg>
+      <span class="text-sm font-medium">Görüntü iyileştiriliyor ve OCR ile okunuyor...</span>
+    </div>
+
+    <div v-if="error" class="bg-red-50 border border-red-200 text-red-700 rounded-xl p-4 mb-6 text-sm">
+      <strong>Hata:</strong> {{ error }}
+    </div>
+
+    <!-- Main Side-by-Side Workspace -->
+    <div v-if="previewUrl || items.length > 0" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <!-- Left: Image Preview & Raw OCR -->
+      <div class="lg:col-span-5 space-y-4">
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-sm font-semibold text-slate-700">
+              {{ isPdf ? 'PDF Önizleme (Kontrol)' : 'Kağıt Fotoğrafı (Kontrol)' }}
+            </h2>
+            <button
+              v-if="previewUrl"
+              @click="reprocess"
+              :disabled="loading"
+              class="text-xs px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium"
+            >
+              Tekrar Oku
+            </button>
+          </div>
+          <div class="bg-slate-50 rounded-lg border border-slate-200 overflow-hidden flex items-center justify-center min-h-[280px]">
+            <iframe v-if="previewUrl && isPdf" :src="previewUrl" class="w-full h-[520px] border-0"></iframe>
+            <img v-else-if="previewUrl" :src="previewUrl" alt="Yüklenen Kağıt" class="max-h-[520px] w-auto object-contain" />
+            <span v-else class="text-xs text-slate-400">Önizleme yok</span>
+          </div>
+        </div>
+
+        <div v-if="rawText" class="bg-white rounded-xl shadow-sm border border-slate-200 p-4">
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-500">Ham OCR Çıktısı</h3>
+            <div class="flex items-center gap-2 flex-wrap">
+              <span v-if="usedEngine" class="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
+                {{ usedEngine === 'local' ? 'Lokal OCR (0 TL)' : usedEngine === 'pdf' ? 'PDF Okuyucu (0 TL)' : 'Gemini AI' }}
+              </span>
+              <span v-if="tokenUsage" class="text-[11px] px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-medium" title="Giriş / Çıkış Token">
+                {{ tokenUsage.totalTokens }} token (G: {{ tokenUsage.promptTokens }} / Ç: {{ tokenUsage.outputTokens }})
+              </span>
+              <span v-if="elapsedMs" class="text-xs text-slate-400">{{ elapsedMs }} ms</span>
+            </div>
+          </div>
+          <pre class="text-xs bg-slate-900 text-slate-100 p-3 rounded-lg overflow-x-auto whitespace-pre-wrap font-mono">{{ rawText }}</pre>
+        </div>
+      </div>
+
+      <!-- Right: Parsed & Editable Glass Order -->
+      <div class="lg:col-span-7 space-y-4">
+        <div class="bg-white rounded-xl shadow-sm border border-slate-200 p-5">
+          <!-- Warnings -->
+          <div v-if="warnings.length > 0" class="mb-4 bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-1">
+            <div class="text-xs font-semibold text-amber-800">Kontrol Edilmesi Gerekenler:</div>
+            <ul class="list-disc list-inside text-xs text-amber-700 space-y-0.5">
+              <li v-for="(w, idx) in warnings" :key="idx">{{ w }}</li>
+            </ul>
+          </div>
+
+          <!-- Customer Name -->
+          <div class="mb-5">
+            <label class="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
+              Müşteri Adı / Başlık
+            </label>
+            <input
+              v-model="customerName"
+              type="text"
+              placeholder="Örn: Mehmet üstünel"
+              class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+
+          <!-- Table Header & Actions -->
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h2 class="text-sm font-semibold text-slate-800">
+              Okunan Cam Ölçüleri <span class="text-slate-400 font-normal">({{ items.length }} adet)</span>
+            </h2>
+            <div class="flex items-center gap-2">
+              <button
+                @click="addRow"
+                class="text-xs px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium"
+              >
+                + Satır Ekle
+              </button>
+              <button
+                @click="exportCsv"
+                :disabled="items.length === 0"
+                class="text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-medium"
+              >
+                CSV / Excel İndir
+              </button>
+              <button
+                @click="copyJson"
+                :disabled="items.length === 0"
+                class="text-xs px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-medium"
+              >
+                {{ copied ? 'Kopyalandı!' : 'JSON Kopyala' }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Editable Table -->
+          <div class="overflow-x-auto border border-slate-200 rounded-lg">
+            <table class="w-full text-sm text-left">
+              <thead class="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200">
+                <tr>
+                  <th class="px-3 py-2.5 w-10">#</th>
+                  <th class="px-3 py-2.5 w-24">En (mm)</th>
+                  <th class="px-3 py-2.5 w-24">Boy (mm)</th>
+                  <th class="px-3 py-2.5 w-20">Adet</th>
+                  <th class="px-3 py-2.5">Cam Tipi / Kod</th>
+                  <th class="px-3 py-2.5 w-20 text-center">Güven</th>
+                  <th class="px-3 py-2.5 w-10"></th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-200">
+                <tr v-for="(item, idx) in items" :key="idx" class="hover:bg-slate-50">
+                  <td class="px-3 py-2 text-xs text-slate-400 font-mono">{{ idx + 1 }}</td>
+                  <td class="px-3 py-2">
+                    <input
+                      v-model.number="item.width"
+                      type="number"
+                      class="w-full px-2 py-1 rounded border border-slate-300 font-mono text-sm focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    />
+                  </td>
+                  <td class="px-3 py-2">
+                    <input
+                      v-model.number="item.height"
+                      type="number"
+                      class="w-full px-2 py-1 rounded border border-slate-300 font-mono text-sm focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    />
+                  </td>
+                  <td class="px-3 py-2">
+                    <input
+                      v-model.number="item.quantity"
+                      type="number"
+                      min="1"
+                      class="w-full px-2 py-1 rounded border border-slate-300 font-mono text-sm focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    />
+                  </td>
+                  <td class="px-3 py-2">
+                    <div class="flex items-center gap-1.5">
+                      <input
+                        v-model="item.glassType"
+                        type="text"
+                        class="w-full px-2 py-1 rounded border border-slate-300 text-sm focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      />
+                      <span
+                        v-if="item.inheritedFromPrevious"
+                        title="Üst satırdan (denden işareti) otomatik dolduruldu"
+                        class="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-600 border border-blue-200 font-medium"
+                      >
+                        "
+                      </span>
+                    </div>
+                  </td>
+                  <td class="px-3 py-2 text-center">
+                    <span
+                      class="text-xs px-2 py-0.5 rounded-full font-medium"
+                      :class="item.confidence >= 85 ? 'bg-emerald-50 text-emerald-700' : item.confidence >= 70 ? 'bg-amber-50 text-amber-700' : 'bg-red-50 text-red-700'"
+                    >
+                      %{{ item.confidence }}
+                    </span>
+                  </td>
+                  <td class="px-3 py-2 text-right">
+                    <button
+                      @click="removeRow(idx)"
+                      class="text-slate-400 hover:text-red-600 p-1"
+                      title="Satırı Sil"
+                    >
+                      ✕
+                    </button>
+                  </td>
+                </tr>
+                <tr v-if="items.length === 0">
+                  <td colspan="7" class="px-4 py-8 text-center text-xs text-slate-400">
+                    Henüz ölçü satırı bulunamadı.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Total m2 summary -->
+          <div v-if="items.length > 0" class="mt-4 flex flex-wrap items-center justify-between text-xs text-slate-500 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200">
+            <span>Toplam Adet: <strong class="text-slate-800">{{ items.length }}</strong></span>
+            <span>Toplam Alan: <strong class="text-slate-800">{{ totalSquareMeters }} m²</strong></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const { createApp } = Vue;
+
+    createApp({
+      data() {
+        return {
+          ocrMode: 'auto',
+          geminiApiKey: localStorage.getItem('gemini_api_key') || '',
+          hasDefaultGeminiKey: false,
+          usedEngine: '',
+          tokenUsage: null,
+          engineReady: false,
+          isDragging: false,
+          loading: false,
+          error: '',
+          previewUrl: '',
+          isPdf: false,
+          lastFile: null,
+          customerName: '',
+          items: [],
+          rawText: '',
+          warnings: [],
+          elapsedMs: 0,
+          copied: false
+        };
+      },
+      computed: {
+        totalSquareMeters() {
+          const total = this.items.reduce(
+            (sum, i) => sum + (((Number(i.width) || 0) * (Number(i.height) || 0) * (Number(i.quantity) || 1)) / 1_000_000),
+            0
+          );
+          return total.toFixed(2);
+        }
+      },
+      mounted() {
+        this.checkHealth();
+      },
+      methods: {
+        saveApiKey() {
+          localStorage.setItem('gemini_api_key', this.geminiApiKey || '');
+        },
+        clearApiKey() {
+          this.geminiApiKey = '';
+          localStorage.removeItem('gemini_api_key');
+        },
+        async checkHealth() {
+          try {
+            const res = await fetch('/api/ocr/health');
+            if (res.ok) {
+              const data = await res.json();
+              this.engineReady = data.ready;
+              if (data.hasDefaultGeminiKey && !this.hasDefaultGeminiKey) {
+                this.hasDefaultGeminiKey = true;
+              }
+              if (!data.ready) {
+                setTimeout(() => this.checkHealth(), 2000);
+              }
+            }
+          } catch {
+            setTimeout(() => this.checkHealth(), 3000);
+          }
+        },
+        onFileSelect(e) {
+          const file = e.target.files?.[0];
+          if (file) this.processFile(file);
+        },
+        onDrop(e) {
+          this.isDragging = false;
+          const file = e.dataTransfer.files?.[0];
+          if (file) this.processFile(file);
+        },
+        reprocess() {
+          if (this.lastFile) this.processFile(this.lastFile);
+        },
+        async processFile(file) {
+          this.lastFile = file;
+          this.isPdf = file.type === 'application/pdf' || (file.name && file.name.toLowerCase().endsWith('.pdf'));
+          this.previewUrl = URL.createObjectURL(file);
+          this.loading = true;
+          this.error = '';
+
+          try {
+            const formData = new FormData();
+            formData.append('file', file);
+            formData.append('mode', this.ocrMode);
+            if (this.ocrMode === 'gemini') {
+              formData.append('apiKey', this.geminiApiKey || '');
+            }
+
+            const res = await fetch('/api/ocr/parse', {
+              method: 'POST',
+              body: formData
+            });
+
+            const data = await res.json();
+            if (!res.ok) {
+              throw new Error(data.error || data.detail || data.title || 'Okuma sırasında bir hata oluştu.');
+            }
+
+            this.customerName = data.customerName || '';
+            this.items = data.items || [];
+            this.rawText = data.rawText || '';
+            this.warnings = data.warnings || [];
+            this.elapsedMs = data.elapsedMs || 0;
+            this.usedEngine = data.usedEngine || '';
+            this.tokenUsage = data.tokenUsage || null;
+            this.engineReady = true;
+          } catch (err) {
+            this.error = err.message || 'Sunucuya bağlanılamadı.';
+          } finally {
+            this.loading = false;
+          }
+        },
+        addRow() {
+          const lastType = this.items.length > 0 ? this.items[this.items.length - 1].glassType : '';
+          this.items.push({
+            rowNumber: this.items.length + 1,
+            width: 0,
+            height: 0,
+            quantity: 1,
+            glassType: lastType,
+            inheritedFromPrevious: false,
+            confidence: 100
+          });
+        },
+        removeRow(idx) {
+          this.items.splice(idx, 1);
+        },
+        copyJson() {
+          const payload = {
+            customerName: this.customerName,
+            items: this.items.map((i, idx) => ({
+              sira: idx + 1,
+              en: i.width,
+              boy: i.height,
+              adet: i.quantity || 1,
+              camTipi: i.glassType
+            }))
+          };
+          navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+          this.copied = true;
+          setTimeout(() => (this.copied = false), 2000);
+        },
+        exportCsv() {
+          const bom = '\uFEFF';
+          const header = 'Sira;Musteri;En_mm;Boy_mm;Adet;Cam_Tipi\n';
+          const rows = this.items
+            .map((i, idx) => `${idx + 1};"${this.customerName}";${i.width};${i.height};${i.quantity || 1};"${i.glassType}"`)
+            .join('\n');
+          const blob = new Blob([bom + header + rows], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${this.customerName || 'cam-olculeri'}.csv`;
+          a.click();
+          URL.revokeObjectURL(url);
+        }
+      }
+    }).mount('#app');
+  </script>
+</body>
+</html>
